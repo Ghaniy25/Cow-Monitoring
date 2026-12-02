@@ -1685,9 +1685,20 @@ def _auto_start_companion_services_windows():
         except Exception:
             pass
 
-    # 3. Jalankan YOLO infer_rtsp.py setelah backend siap (tunggu 3 detik, lalu cek apakah sudah ada push frame)
-    time.sleep(3.5)
-    if (time.time() - LATEST_YOLO_TELEMETRY.get("last_update", 0.0)) >= 5.0:
+    # 3. Jalankan YOLO infer_rtsp.py setelah backend siap HANYA jika belum ada proses infer_rtsp.py yang berjalan
+    time.sleep(4.0)
+    already_running = False
+    try:
+        import psutil
+        for p in psutil.process_iter(["pid", "cmdline"]):
+            cmdline = " ".join(p.info.get("cmdline") or []).lower()
+            if "infer_rtsp.py" in cmdline:
+                already_running = True
+                break
+    except Exception:
+        pass
+
+    if (not already_running) and (time.time() - LATEST_YOLO_TELEMETRY.get("last_update", 0.0)) >= 6.0:
         infer_script = os.path.join(BASE_DIR, "ai-cctv", "infer_rtsp.py")
         if os.path.isfile(infer_script):
             try:

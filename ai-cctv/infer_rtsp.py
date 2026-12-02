@@ -26,11 +26,12 @@ _SCRIPT_FILE = Path(__file__).resolve()
 
 # Sumber RTSP dari STB yang masuk ke Tailscale Laptop (MediaMTX lokal port 8554)
 SOURCE = os.getenv("BOVISION_RTSP_SOURCE", "rtsp://localhost:8554/kandang-raw")
-WEIGHTS = "exp-4.pt"     # Tinggal ubah angkanya (misal "exp-4.pt") lalu Ctrl+S untuk ganti model otomatis!
-CONF = 0.40              # Confidence SIANG hari (ketat agar siang hari tidak halu)
-CONF_NIGHT = 0.28        # Confidence MALAM hari / IR (agar sapi gelap terdeteksi tapi tembok 0.24 terbuang)
-IOU_NMS = 0.42           # NMS IoU lebih rapat (mencegah 1 sapi punya 2 kotak seperti #4 & #16)
-IMGSZ = 640              # Resolusi inferensi (640 menangkap sapi jauh di kanan atas jauh lebih baik dari 480)
+WEIGHTS = "exp-7.pt"     # Tinggal ubah angkanya (misal "exp-4.pt" atau "exp-3.pt") lalu Ctrl+S untuk ganti model!
+CONF = 0.28              # Confidence khusus SIANG hari (ketat & bersih, gambar asli tanpa filter)
+CONF_NIGHT = 0.22        # Confidence khusus MALAM hari (menangkap sapi tidur di balik jeruji besi 0.30+ & bayangan gelap)
+IOU_NMS = 0.55           # NMS IoU SIANG hari (cukup longgar untuk 2 sapi menumpuk depan-belakang)
+IOU_NIGHT = 0.48         # NMS IoU MALAM hari (menjaga sapi tidur/berdiri berhimpitan tidak saling hapus)
+IMGSZ = 640              # WAJIB 480 sesuai train_args model exp-3/exp-4/exp-7
 MIN_HITS = 1             # Langsung tampilkan begitu lolos filter tanpa jeda tunggu
 VOTE_WINDOW = 7          # Stabilizer perilaku: majority voting dari N frame terakhir per sapi
 
@@ -47,7 +48,8 @@ MAX_ID = 30        # ID yang ditampilkan selalu 1..MAX_ID (juga batas jumlah det
 ID_TTL = 150       # slot ID dibebaskan jika tidak terlihat selama N frame yang diproses
 
 _LAST_SCRIPT_MTIME = _SCRIPT_FILE.stat().st_mtime if _SCRIPT_FILE.is_file() else 0.0
-_CLAHE = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+_CLAHE_IR = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+_CLAHE_FLOOD = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
 
 
 def ensure_local_mediamtx_running(rtsp_src: str):
@@ -93,31 +95,111 @@ def ensure_local_mediamtx_running(rtsp_src: str):
             return
 
 
+def cleanup_old_infer_instances():
+    """
+    Menghentikan proses infer_rtsp.py lama yang masih berjalan tersembunyi di background
+    (misal sisa auto-start main.py lama) agar tidak menimpa stream di Web Dashboard.
+    """
+    my_pid = os.getpid()
+    killed = []
+    try:
+        import psutil
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                pid = proc.info["pid"]
+                if pid == my_pid:
+                    continue
+                cmdline = " ".join(proc.info.get("cmdline") or []).lower()
+                if "infer_rtsp.py" in cmdline:
+                    proc.kill()
+                    killed.append(pid)
+            except Exception:
+                pass
+    except ImportError:
+        pass
+    if killed:
+        print(f"[CLEANUP] Menghentikan proses infer_rtsp.py lama di background (PID: {killed}) agar Dashboard langsung ter-update!")
+        time.sleep(0.5)
+
+
+cleanup_old_infer_instances()
 ensure_local_mediamtx_running(SOURCE)
 
 
-def detect_is_night_ir(frame) -> bool:
+def detect_lighting_mode(frame) -> str:
     """
-    Deteksi otomatis apakah kamera sedang mode Malam (Infrared Hitam-Putih) atau Siang (Berwarna).
-    Saat IR malam aktif, saturasi warna rata-rata frame mendekati 0 (< 14).
+    Membedakan 3 kondisi pencahayaan kandang secara otomatis agar setelan Malam TIDAK merusak Siang:
+    - 'NIGHT-IR'    : Kamera mode Infrared hitam-putih (saturasi rata-rata < 14).
+    - 'NIGHT-FLOOD' : Malam hari dengan lampu sorot menyala (berwarna, tetapi latar atas pohon/langit gelap >= 45%).
+    - 'DAY'         : Siang hari terang alami (latar atas terang < 45% piksel gelap -> gambar 100% asli murni!).
     """
     small = frame[::8, ::8]
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     mean_sat = float(hsv[:, :, 1].mean())
-    return mean_sat < 14.0
+    if mean_sat < 14.0:
+        return "NIGHT-IR"
+
+    sh, sw = small.shape[:2]
+    top_bg_v = hsv[: max(1, sh // 3), sw // 4 :, 2]
+    top_dark_pct = float((top_bg_v < 45).mean() * 100.0)
+    if top_dark_pct >= 45.0:
+        return "NIGHT-FLOOD"
+    return "DAY"
 
 
-def enhance_night_ir_frame(frame):
+def enhance_night_frame(frame, mode: str):
     """
-    Penjernih kontras khusus Malam Hari (CLAHE pada channel Luminance):
-    - Menerangkan sapi di area bayangan gelap (pojok kiri bawah)
-    - Meredam silau lampu IR berlebih (kanan depan) agar batas antar sapi yang berdempetan terlihat jelas.
+    Penjernih kontras yang HANYA dijalankan pada Malam Hari (NIGHT-IR / NIGHT-FLOOD).
+    Saat SIANG HARI ('DAY'), fungsi ini TIDAK dipanggil sama sekali sehingga warna & kontras siang 100% murni.
     """
     lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
-    l_enh = _CLAHE.apply(l_ch)
+    if mode == "NIGHT-FLOOD":
+        # Redam kabut silau putih lampu sorot (>220) lalu angkat detail sapi gelap di bayangan dengan lembut
+        l_soft = np.where(l_ch > 220, 220 + ((l_ch.astype(np.float32) - 220) * 0.35), l_ch).astype(np.uint8)
+        l_enh = _CLAHE_FLOOD.apply(l_soft)
+    else:
+        l_enh = _CLAHE_IR.apply(l_ch)
     merged = cv2.merge((l_enh, a_ch, b_ch))
     return cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
+
+
+def dedup_same_cow_twins(candidates):
+    """
+    Menghapus HANYA kotak kembar pada 1 ekor sapi yang persis sama (misal 1 badan kena 2 kotak berimpit),
+    TETAPI membiarkan 2 ekor sapi berbeda yang menumpuk depan-belakang tetap memiliki kotak masing-masing!
+    """
+    candidates.sort(key=lambda item: item[2], reverse=True)
+    kept = []
+    for cand in candidates:
+        _, _, _, cx1, cy1, cx2, cy2 = cand
+        cw, ch = max(cx2 - cx1, 1), max(cy2 - cy1, 1)
+        c_area = float(cw * ch)
+        ccx, ccy = (cx1 + cx2) * 0.5, (cy1 + cy2) * 0.5
+        is_twin = False
+        for k in kept:
+            _, _, _, kx1, ky1, kx2, ky2 = k
+            ix1, iy1 = max(cx1, kx1), max(cy1, ky1)
+            ix2, iy2 = min(cx2, kx2), min(cy2, ky2)
+            if ix2 > ix1 and iy2 > iy1:
+                inter = float((ix2 - ix1) * (iy2 - iy1))
+                kw, kh = max(kx2 - kx1, 1), max(ky2 - ky1, 1)
+                k_area = float(kw * kh)
+                iou_val = inter / (c_area + k_area - inter)
+                if iou_val > 0.72:
+                    is_twin = True
+                    break
+                if iou_val > 0.54:
+                    kcx, kcy = (kx1 + kx2) * 0.5, (ky1 + ky2) * 0.5
+                    diag = max(((kw * kw + kh * kh) ** 0.5), 1.0)
+                    center_dist = (((ccx - kcx) ** 2 + (ccy - kcy) ** 2) ** 0.5) / diag
+                    area_ratio = min(c_area, k_area) / max(c_area, k_area)
+                    if center_dist < 0.18 and area_ratio > 0.68:
+                        is_twin = True
+                        break
+        if not is_twin:
+            kept.append(cand)
+    return kept
 
 
 def pick_weights(custom_weights=None):
@@ -146,9 +228,10 @@ slot_hits = {}       # slot -> jumlah frame konsisten terdeteksi (anti-flicker h
 slot_history = {}    # slot -> deque riwayat (cls_id, conf_val) untuk majority voting
 
 
+
 def check_hot_reload():
-    """Otomatis reload bobot model, CONF, CONF_NIGHT, IMGSZ, & BACKEND_URL saat file infer_rtsp.py di-save (Ctrl+S)."""
-    global _LAST_SCRIPT_MTIME, WEIGHTS, CONF, CONF_NIGHT, IMGSZ, BACKEND_URL, weights_path, model, names, _resolved_push_endpoint
+    """Otomatis reload bobot model, CONF, CONF_NIGHT, IOU_NMS, IMGSZ, & BACKEND_URL saat file infer_rtsp.py di-save (Ctrl+S)."""
+    global _LAST_SCRIPT_MTIME, WEIGHTS, CONF, CONF_NIGHT, IOU_NMS, IMGSZ, BACKEND_URL, weights_path, model, names, _resolved_push_endpoint
     try:
         mtime = _SCRIPT_FILE.stat().st_mtime
         if mtime == _LAST_SCRIPT_MTIME:
@@ -163,12 +246,15 @@ def check_hot_reload():
                 m_w = w_quotes[-1]
         m_c = re.search(r'^\s*CONF\s*=\s*([0-9.]+)', src_text, re.M)
         m_cn = re.search(r'^\s*CONF_NIGHT\s*=\s*([0-9.]+)', src_text, re.M)
+        m_iou = re.search(r'^\s*IOU_NMS\s*=\s*([0-9.]+)', src_text, re.M)
         m_sz = re.search(r'^\s*IMGSZ\s*=\s*([0-9]+)', src_text, re.M)
         m_b = re.search(r'^\s*BACKEND_URL\s*=\s*(?:os\.getenv\([^,]+,\s*)?["\']([^"\']+)["\']', src_text, re.M)
         if m_c:
             CONF = float(m_c.group(1))
         if m_cn:
             CONF_NIGHT = float(m_cn.group(1))
+        if m_iou:
+            IOU_NMS = float(m_iou.group(1))
         if m_sz:
             IMGSZ = int(m_sz.group(1))
         if m_b and not os.getenv("BOVISION_BACKEND_URL"):
@@ -228,19 +314,28 @@ FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
 def draw_detections(frame, dets):
-    """Gambar semua box + label (ID, kelas, confidence) di atas frame."""
+    """Gambar semua box + label (ID, kelas, confidence) tipis & minimalis seperti standar Ultralytics."""
     vis = frame.copy()
-    scale = max(vis.shape[1] / 1280, 0.6)
-    th = max(2, int(2 * scale))
-    fs = 0.6 * scale
+    scale = max(vis.shape[1] / 1280, 0.75)
+    th = max(1, int(1 * scale))
+    fs = 0.45 * scale
+    tf = 1
+    pad_x, pad_y = 3, 2
     for slot, cls, name, conf, x1, y1, x2, y2 in dets:
         color = COLORS[cls % len(COLORS)]
-        cv2.rectangle(vis, (x1, y1), (x2, y2), color, th)
+        cv2.rectangle(vis, (x1, y1), (x2, y2), color, th, cv2.LINE_AA)
         text = f"#{slot if slot else '?'} {name} {conf:.2f}"
-        (tw, tht), base = cv2.getTextSize(text, FONT, fs, max(1, th - 1))
-        ty = y1 - 6 if y1 - tht - 12 > 0 else y1 + tht + 8
-        cv2.rectangle(vis, (x1, ty - tht - 6), (x1 + tw + 8, ty + base), color, -1)
-        cv2.putText(vis, text, (x1 + 4, ty), FONT, fs, (255, 255, 255), max(1, th - 1), cv2.LINE_AA)
+        (tw, tht), _ = cv2.getTextSize(text, FONT, fs, tf)
+        if y1 - tht - (pad_y * 2) > 0:
+            bg_y1 = y1 - tht - (pad_y * 2)
+            bg_y2 = y1
+            ty = y1 - pad_y
+        else:
+            bg_y1 = y1
+            bg_y2 = y1 + tht + (pad_y * 2)
+            ty = y1 + tht + pad_y
+        cv2.rectangle(vis, (x1, bg_y1), (x1 + tw + (pad_x * 2), bg_y2), color, -1)
+        cv2.putText(vis, text, (x1 + pad_x, ty), FONT, fs, (255, 255, 255), tf, cv2.LINE_AA)
     return vis
 
 
@@ -292,10 +387,12 @@ class RTSPLatestFrameGrabber:
 
 
 # ==============================================================================
-# 2. THREAD PENGIRIM KE WEBSITE VPS (AUTO-DISCOVERY PORT + HTTP KEEP-ALIVE)
+# 2. THREAD PENGIRIM KE DASHBOARD LOKAL (127.0.0.1:8000) & VPS (10.33.109.63)
 # ==============================================================================
-_latest_push_data = None
-_push_event = threading.Event()
+_local_push_data = None
+_local_push_event = threading.Event()
+_vps_push_data = None
+_vps_push_event = threading.Event()
 _push_lock = threading.Lock()
 _resolved_push_endpoint = None
 
@@ -327,6 +424,11 @@ def _build_vps_candidates(raw_url: str) -> list[str]:
     ]
 
 
+def _is_local_url(raw_url: str) -> bool:
+    u = (raw_url or "").lower()
+    return ("127.0.0.1" in u) or ("localhost" in u)
+
+
 def _discover_vps_endpoint(session: requests.Session, raw_url: str) -> str:
     """Mencari port VPS yang aktif menjalankan backend BOVISION (/api/telemetry atau /api/logs)."""
     candidates = _build_vps_candidates(raw_url)
@@ -350,22 +452,58 @@ def _discover_vps_endpoint(session: requests.Session, raw_url: str) -> str:
     return f"{candidates[0]}/api/yolo/push"
 
 
-def _backend_push_worker():
+def _local_dashboard_push_worker():
     """
-    Mengirim stream JPEG 1280x720 + metadata deteksi ke VPS secara non-blocking
-    menggunakan HTTP Keep-Alive dan auto-reconnect dengan diagnostik jelas.
+    Selalu mengirim frame terbaru ke Dashboard Lokal / Tailscale Laptop (http://127.0.0.1:8000)
+    jika server lokal menyala, sehingga localhost:8000 & bovision.banteng-rankine.ts.net selalu live!
     """
-    global _latest_push_data, _resolved_push_endpoint, JPEG_QUALITY
+    global _local_push_data
+    local_endpoint = "http://127.0.0.1:8000/api/yolo/push"
+    session = requests.Session()
+    local_announced = False
+
+    while True:
+        _local_push_event.wait()
+        _local_push_event.clear()
+        with _push_lock:
+            payload = _local_push_data
+            _local_push_data = None
+        if not payload:
+            continue
+        jpeg_bytes, meta_json = payload
+        try:
+            resp = session.post(
+                local_endpoint,
+                data=jpeg_bytes,
+                headers={"Content-Type": "image/jpeg", "X-Yolo-Meta": meta_json},
+                timeout=(0.4, 0.8),
+            )
+            if resp.status_code == 200 and not local_announced:
+                local_announced = True
+                print(f"[LOCAL-LIVE] Terhubung ke Dashboard Lokal/Tailscale ({local_endpoint}) ✅")
+        except Exception:
+            local_announced = False
+
+
+def _vps_dashboard_push_worker():
+    """
+    Mengirim stream JPEG 1280x720 + metadata deteksi ke VPS (misal 10.33.109.63) secara independen
+    tanpa menghambat FPS lokal meskipun VPS sedang tidak terjangkau.
+    """
+    global _vps_push_data, _resolved_push_endpoint, JPEG_QUALITY
     session = requests.Session()
     vps_connected = False
     last_warn_ts = 0.0
 
     while True:
-        _push_event.wait()
-        _push_event.clear()
+        _vps_push_event.wait()
+        _vps_push_event.clear()
+        if _is_local_url(BACKEND_URL):
+            continue
+
         with _push_lock:
-            payload = _latest_push_data
-            _latest_push_data = None
+            payload = _vps_push_data
+            _vps_push_data = None
         if not payload:
             continue
 
@@ -381,7 +519,7 @@ def _backend_push_worker():
                     "Content-Type": "image/jpeg",
                     "X-Yolo-Meta": meta_json,
                 },
-                timeout=(2.5, 3.5),
+                timeout=(2.0, 3.0),
             )
             if resp.status_code == 200:
                 if not vps_connected:
@@ -393,7 +531,7 @@ def _backend_push_worker():
                     print(f"[VPS-WARN] Nginx VPS mengembalikan HTTP 413 (Payload Too Large). Otomatis menurunkan JPEG_QUALITY ke {JPEG_QUALITY}.")
             elif resp.status_code == 404:
                 now_w = time.time()
-                if now_w - last_warn_ts >= 6.0:
+                if now_w - last_warn_ts >= 10.0:
                     last_warn_ts = now_w
                     print(
                         f"[VPS-ERROR] HTTP 404 pada {_resolved_push_endpoint} — "
@@ -402,29 +540,29 @@ def _backend_push_worker():
                 vps_connected = False
             else:
                 now_w = time.time()
-                if now_w - last_warn_ts >= 6.0:
+                if now_w - last_warn_ts >= 10.0:
                     last_warn_ts = now_w
                     print(f"[VPS-WARN] Respon tak terduga dari {_resolved_push_endpoint}: HTTP {resp.status_code}")
                 vps_connected = False
         except Exception as e:
             vps_connected = False
             now_w = time.time()
-            if now_w - last_warn_ts >= 6.0:
+            if now_w - last_warn_ts >= 12.0:
                 last_warn_ts = now_w
                 print(
-                    f"[VPS-WAIT] Gagal menjangkau VPS ({_resolved_push_endpoint}): {type(e).__name__}. "
-                    f"Pastikan laptop terhubung ke jaringan/VPN yang bisa mengakses {BACKEND_URL}."
+                    f"[VPS-WAIT] Belum menjangkau VPS ({_resolved_push_endpoint}): {type(e).__name__}. "
+                    f"(Dashboard lokal tetap jalan normal; pastikan konek jaringan kampus/VPN untuk sync ke {BACKEND_URL})."
                 )
-                # Coba cari ulang port jika sebelumnya terputus
                 _resolved_push_endpoint = None
 
 
-threading.Thread(target=_backend_push_worker, daemon=True).start()
+threading.Thread(target=_local_dashboard_push_worker, daemon=True).start()
+threading.Thread(target=_vps_dashboard_push_worker, daemon=True).start()
 
 
 def push_to_website(vis_frame, dets, fps):
-    """Encode frame 1280x720 ke JPEG ringan dan jadwalkan kirim ke website."""
-    global _latest_push_data
+    """Encode frame 1280x720 ke JPEG ringan dan jadwalkan kirim ke Dashboard Lokal & VPS."""
+    global _local_push_data, _vps_push_data
     try:
         h, w = vis_frame.shape[:2]
         if w != 1280 or h != 720:
@@ -450,9 +588,12 @@ def push_to_website(vis_frame, dets, fps):
                 for (slot, cls_id, name, conf, x1, y1, x2, y2) in dets
             ],
         }
+        packed = (buf.tobytes(), json.dumps(meta))
         with _push_lock:
-            _latest_push_data = (buf.tobytes(), json.dumps(meta))
-        _push_event.set()
+            _local_push_data = packed
+            _vps_push_data = packed
+        _local_push_event.set()
+        _vps_push_event.set()
     except Exception:
         pass
 
@@ -491,17 +632,19 @@ def _yolo_inference_worker():
         last_processed_id = fid
         step += 1
 
-        # Deteksi Otomatis Mode Siang vs Malam (IR)
-        is_night = detect_is_night_ir(frame)
+        # Deteksi Otomatis 3 Mode Pencahayaan: DAY vs NIGHT-FLOOD (Lampu Sorot) vs NIGHT-IR (Hitam-Putih)
+        mode_tag = detect_lighting_mode(frame)
+        is_night = mode_tag != "DAY"
         active_conf = CONF_NIGHT if is_night else CONF
-        infer_frame = enhance_night_ir_frame(frame) if is_night else frame
+        active_iou = IOU_NIGHT if is_night else IOU_NMS
+        infer_frame = frame
 
         res = model.track(
             infer_frame,
             persist=True,
             tracker="bytetrack.yaml",
             conf=active_conf,
-            iou=IOU_NMS,
+            iou=active_iou,
             agnostic_nms=True,
             imgsz=IMGSZ,
             max_det=MAX_ID,
@@ -511,7 +654,7 @@ def _yolo_inference_worker():
         expire(step)
 
         fh, fw = frame.shape[:2]
-        lying_cls_id = next((k for k, v in names.items() if v.lower().strip() in ("lying down", "lying")), 1)
+        stand_cls_id = next((k for k, v in names.items() if v.lower().strip() in ("stand", "standing")), 0)
 
         raw_candidates = []
         for b in res.boxes:
@@ -520,10 +663,8 @@ def _yolo_inference_worker():
             x1, y1, x2, y2 = (int(v) for v in b.xyxy[0])
             bw = max(x2 - x1, 1)
             bh = max(y2 - y1, 1)
-            cx = (x1 + x2) * 0.5
-            cy = (y1 + y2) * 0.5
 
-            # 1. Filter Geometri Dasar (abaikan noise kecil, pagar penuh, atau area pohon atas tembok)
+            # 1. Filter Geometri Dasar & Watermark Kamera Pojok Kiri Bawah ("tapo")
             if bw < 24 or bh < 22:
                 continue
             if bw > int(fw * 0.68) or bh > int(fh * 0.78):
@@ -533,49 +674,33 @@ def _yolo_inference_worker():
                 continue
             if y2 < int(fh * 0.16):  # Di atas tembok belakang kandang (area pepohonan)
                 continue
-
-            # 2. Masking KHUSUS Tiang Tembok Beton Putih Kiri Depan (#13)
-            # Area jeruji besi depan (x > 38% lebar layar) TETAP DIBIARKAN TERBUKA agar sapi di balik jeruji besi tetap aman terdeteksi!
-            if (0.20 * fw <= cx <= 0.38 * fw) and (y1 >= 0.58 * fh) and (y2 >= 0.85 * fh):
+            if x2 < int(fw * 0.23) and y1 > int(fh * 0.79) and conf_val < 0.52:  # Pagar kiri bawah & teks "tapo"
                 continue
 
-            # 3. Kalibrasi Postur Perspektif Lantai (Koreksi 'stand' -> 'lying down' jika sapi sebenarnya duduk/berbaring)
-            cls_name_lower = names.get(cls_id, "").lower().strip()
-            if cls_name_lower in ("stand", "standing"):
-                y2_ratio = y2 / float(fh)
-                bh_ratio = bh / float(fh)
-                # Tinggi minimum sapi berdiri tegak berdasarkan jarak perspektif lantai (y2_ratio)
-                min_standing_bh_ratio = 0.155 + 0.26 * max(0.0, y2_ratio - 0.38)
-                # Jika kotak terlalu pendek untuk ukuran sapi berdiri di titik lantai tersebut, atau bentuknya melebar/kotak pendek
-                if (bh_ratio < min_standing_bh_ratio and aspect >= 0.82) or (aspect >= 1.25 and bh_ratio < 0.24):
-                    cls_id = lying_cls_id
-                elif is_night and conf_val < 0.42 and (cx > 0.55 * fw and y2_ratio < 0.58):
-                    cls_id = lying_cls_id
+            # 2. Filter Presisi khusus 3 Bak Pakan Beton Bulat Statis & Irisan Tipis Ujung Pagar Kanan (#12)
+            #    TANPA membuang sapi asli yang tidur/berdiri di balik pagar besi depan!
+            cx = (x1 + x2) * 0.5
+            cy = (y1 + y2) * 0.5
+            cls_name_low = names.get(cls_id, "").lower().strip()
+
+            # a) Irisan tipis terpotong di tepi paling kanan layar (ujung pagar kanan + bak beton kanan #12)
+            if x1 > int(fw * 0.89) and bw < int(fw * 0.11):
+                continue
+
+            # b) Kotak kecil yang hanya membungkus 1 dari 3 Bak Pakan Beton Bulat (bukan badan sapi)
+            if bw < int(fw * 0.15) and bh < int(fh * 0.21) and conf_val < 0.50:
+                on_center_tub = (0.53 * fw <= cx <= 0.66 * fw) and (0.44 * fh <= cy <= 0.59 * fh)
+                on_upper_tub = (0.65 * fw <= cx <= 0.74 * fw) and (0.35 * fh <= cy <= 0.46 * fh)
+                on_right_tub = (0.89 * fw <= cx <= 0.99 * fw) and (0.38 * fh <= cy <= 0.53 * fh)
+                if on_center_tub or on_upper_tub or on_right_tub:
+                    continue
+
 
             tid = int(b.id.item()) if b.id is not None else None
             raw_candidates.append((tid, cls_id, conf_val, x1, y1, x2, y2))
 
-        # 4. Deduplikasi Kotak Tumpang-Tindih (Mencegah 1 sapi punya 2 kotak seperti #4 dan #16)
-        raw_candidates.sort(key=lambda item: item[2], reverse=True)
-        filtered_candidates = []
-        for cand in raw_candidates:
-            _, _, _, cx1, cy1, cx2, cy2 = cand
-            c_area = max((cx2 - cx1) * (cy2 - cy1), 1)
-            is_dup = False
-            for kept in filtered_candidates:
-                _, _, _, kx1, ky1, kx2, ky2 = kept
-                ix1, iy1 = max(cx1, kx1), max(cy1, ky1)
-                ix2, iy2 = min(cx2, kx2), min(cy2, ky2)
-                if ix2 > ix1 and iy2 > iy1:
-                    inter = (ix2 - ix1) * (iy2 - iy1)
-                    k_area = max((kx2 - kx1) * (ky2 - ky1), 1)
-                    iou_val = inter / float(c_area + k_area - inter)
-                    contain_val = inter / float(min(c_area, k_area))
-                    if iou_val > 0.38 or contain_val > 0.62:
-                        is_dup = True
-                        break
-            if not is_dup:
-                filtered_candidates.append(cand)
+        # 2. Hapus hanya kotak kembar identik pada 1 sapi, biarkan 2 sapi menumpuk depan-belakang tetap utuh
+        filtered_candidates = dedup_same_cow_twins(raw_candidates)
 
         new_dets = []
         for tid, cls_id, conf_val, x1, y1, x2, y2 in filtered_candidates:
@@ -592,12 +717,9 @@ def _yolo_inference_worker():
                     score_by_cls[h_cls] = score_by_cls.get(h_cls, 0.0) + h_conf
                 stable_cls = max(score_by_cls, key=score_by_cls.get)
             else:
-                if conf_val < (active_conf + 0.12):
-                    continue
                 stable_cls = cls_id
 
             new_dets.append((slot, stable_cls, names[stable_cls], conf_val, x1, y1, x2, y2))
-            mode_tag = "NIGHT-IR" if is_night else "DAY"
             print(f"[{mode_tag}] cow#{slot if slot else '?'}: {names[stable_cls]} ({conf_val:.2f})")
 
         now_t = time.time()

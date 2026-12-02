@@ -1,10 +1,10 @@
 @echo off
-title BOVISION Edge-to-VPS Streamer (MediaMTX Laptop -> YOLO -> VPS 10.33.109.63)
+title BOVISION Edge-to-VPS Streamer
 cd /d "%~dp0"
 
 echo ============================================================================
-echo   BOVISION EDGE AI STREAMER -> VPS (10.33.109.63)
-echo   Alur: STB (Tailscale) -> MediaMTX Laptop (:8554) -> YOLO -> Web VPS
+echo   BOVISION EDGE AI STREAMER KE VPS 10.33.109.63
+echo   Alur: STB Tailscale -- MediaMTX Laptop :8554 -- YOLO -- Web VPS
 echo ============================================================================
 echo.
 
