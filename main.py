@@ -1639,6 +1639,68 @@ def health_check():
     """Endpoint pengecekan status hidup server untuk monitoring VPS/reverse proxy."""
     return {"status": "ok", "service": "bovision-backend", "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 
+_YOLO_SUBPROC = None
+_MEDIAMTX_SUBPROC = None
+
+def _auto_start_companion_services_windows():
+    """Otomatis menjalankan MediaMTX, Tailscale Funnel, dan YOLO infer_rtsp.py saat main.py menyala di laptop Windows."""
+    global _YOLO_SUBPROC, _MEDIAMTX_SUBPROC
+    if os.name != "nt" or os.getenv("BOVISION_DISABLE_AUTO_COMPANION") == "1":
+        return
+
+    import subprocess, sys
+
+    # 1. Jalankan MediaMTX jika belum jalan
+    try:
+        out = subprocess.check_output(["tasklist", "/FI", "IMAGENAME eq mediamtx.exe"], text=True, errors="ignore")
+        if "mediamtx.exe" not in out.lower():
+            mtx_paths = [
+                r"D:\tumbal\mediamtx_v1.21.1_windows_amd64\mediamtx.exe",
+                os.path.join(BASE_DIR, "mediamtx.exe"),
+                r"D:\mediamtx\mediamtx.exe",
+                r"C:\mediamtx\mediamtx.exe",
+            ]
+            for mp in mtx_paths:
+                if os.path.isfile(mp):
+                    _MEDIAMTX_SUBPROC = subprocess.Popen(
+                        [mp],
+                        cwd=os.path.dirname(mp),
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    print(f"[AUTO-START] MediaMTX dijalankan dari {mp}")
+                    break
+    except Exception as e:
+        print(f"[AUTO-START] Info MediaMTX: {e}")
+
+    # 2. Pastikan Tailscale Funnel aktif di background untuk port 8000
+    ts_exe = r"C:\Program Files\Tailscale\tailscale.exe"
+    if os.path.isfile(ts_exe):
+        try:
+            subprocess.Popen(
+                [ts_exe, "funnel", "--bg", "8000"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+
+    # 3. Jalankan YOLO infer_rtsp.py setelah backend siap (tunggu 3 detik, lalu cek apakah sudah ada push frame)
+    time.sleep(3.5)
+    if (time.time() - LATEST_YOLO_TELEMETRY.get("last_update", 0.0)) >= 5.0:
+        infer_script = os.path.join(BASE_DIR, "ai-cctv", "infer_rtsp.py")
+        if os.path.isfile(infer_script):
+            try:
+                _YOLO_SUBPROC = subprocess.Popen(
+                    [sys.executable, infer_script],
+                    cwd=BASE_DIR,
+                )
+                print(f"[AUTO-START] YOLO infer_rtsp.py otomatis dijalankan (PID: {_YOLO_SUBPROC.pid})")
+            except Exception as e:
+                print(f"[AUTO-START] Gagal menjalankan infer_rtsp.py: {e}")
+
+threading.Thread(target=_auto_start_companion_services_windows, daemon=True).start()
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", "8000"))

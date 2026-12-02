@@ -580,7 +580,7 @@
       height: 100vh;
       background: rgba(12, 13, 14, 0.65);
       backdrop-filter: blur(4px);
-      z-index: 9999;
+      z-index: 20000;
       display: none;
       align-items: center;
       justify-content: center;
@@ -2266,9 +2266,9 @@
         </button>
       </div>
       <div style="display: flex; align-items: center; gap: 12px;">
-        <div
+        <div id="fsHeaderFpsBadge"
           style="font-family: monospace; font-size: 12px; color: rgb(161, 161, 170); background: rgba(255, 255, 255, 0.05); padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.08);">
-          <span style="color: rgb(52, 211, 153);">● 35.7 FPS</span> • 1080p FP16
+          <span style="color: rgb(52, 211, 153);">● LIVE</span> • 1280x720 HD
         </div>
         <button class="fs-exit-btn" onclick="closeFullscreenCctv()" title="Tutup Full Screen (Esc)">
           <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"
@@ -2341,48 +2341,48 @@
         </div>
       </div>
       <div
-        style="position: absolute; top: 20px; left: 24px; z-index: 5; display: flex; flex-direction: column; gap: 8px;">
+        style="position: absolute; bottom: 16px; left: 24px; z-index: 5; display: flex; flex-direction: column; gap: 6px; pointer-events: none;">
         <div
-          style="background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.1); color: rgb(226, 232, 240); font-family: monospace; font-size: 12px; display: flex; align-items: center; gap: 8px;">
-          <span style="width: 7px; height: 7px; border-radius: 50%; background: #22c55e;"></span>
-          Model YOLOv8x-Cattle: v2.4.1 (FP16 Optimized)
+          style="background: rgba(0, 0, 0, 0.68); backdrop-filter: blur(8px); padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.12); color: rgb(226, 232, 240); font-family: monospace; font-size: 12px; display: flex; align-items: center; gap: 8px;">
+          <span id="fsOsdStatusDot" style="width: 7px; height: 7px; border-radius: 50%; background: #22c55e;"></span>
+          <span id="fsOsdModelBadge">YOLOv11 BOVISION • Adaptive Day/Night IR</span>
         </div>
-        <div
-          style="background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.1); color: rgb(203, 213, 225); font-family: monospace; font-size: 12px;">
-          Resolution: 1920 × 1080 (1080p Full HD)
+        <div id="fsOsdResBadge"
+          style="background: rgba(0, 0, 0, 0.68); backdrop-filter: blur(8px); padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.12); color: rgb(203, 213, 225); font-family: monospace; font-size: 11.5px;">
+          Stream: 1280 × 720 (HD 16:9) • Menunggu Telemetri...
         </div>
       </div>
-      <div style="position: absolute; top: 20px; right: 24px; z-index: 5; text-align: right;">
-        <div
-          style="background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.1); color: rgb(226, 232, 240); font-family: monospace; font-size: 12px;">
-          Latency: <span style="color: rgb(52, 211, 153); font-weight: 700;">24 ms</span> • RTSP H.264
+      <div style="position: absolute; top: 16px; right: 24px; z-index: 5; text-align: right; pointer-events: none;">
+        <div id="fsOsdLatencyBadge"
+          style="background: rgba(0, 0, 0, 0.68); backdrop-filter: blur(8px); padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.12); color: rgb(226, 232, 240); font-family: monospace; font-size: 12px;">
+          Latency: <span style="color: rgb(52, 211, 153); font-weight: 700;">&lt;15 ms</span> • <span id="fsOsdClock">Live WIB</span>
         </div>
       </div>
     </div>
 
     <footer class="fs-bottom-bar">
-      <div style="display: flex; align-items: center; gap: 24px; flex-wrap: wrap;">
+      <div style="display: flex; align-items: center; gap: 20px; flex-wrap: wrap;">
         <div style="display: flex; align-items: center; gap: 10px;">
           <span
             style="font-size: 12px; color: rgb(156, 163, 175); text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Deteksi
             Kawanan:</span>
-          <span style="font-size: 15px; font-weight: 700; color: rgb(255, 255, 255); font-family: monospace;">45 Ekor
+          <span id="fsBottomTotalCows" style="font-size: 15px; font-weight: 700; color: rgb(255, 255, 255); font-family: monospace;">0 Ekor
             Sapi Terdeteksi</span>
         </div>
         <div
           style="display: flex; align-items: center; gap: 8px; background: rgba(59, 130, 246, 0.15); padding: 4px 12px; border-radius: 6px; border: 1px solid rgba(59, 130, 246, 0.3);">
           <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #3b82f6;"></span>
           <span style="font-size: 12px; font-weight: 600; color: rgb(147, 197, 253);">Berdiri (Standing): <strong
-              style="color: #ffffff;">55% (25 Ekor)</strong></span>
+              id="fsBottomStanding" style="color: #ffffff;">0% (0 Ekor)</strong></span>
         </div>
         <div
           style="display: flex; align-items: center; gap: 8px; background: rgba(234, 179, 8, 0.15); padding: 4px 12px; border-radius: 6px; border: 1px solid rgba(234, 179, 8, 0.3);">
           <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #eab308;"></span>
           <span style="font-size: 12px; font-weight: 600; color: rgb(253, 224, 71);">Berbaring (Lying): <strong
-              style="color: #ffffff;">45% (20 Ekor)</strong></span>
+              id="fsBottomLying" style="color: #ffffff;">0% (0 Ekor)</strong></span>
         </div>
       </div>
-      <div style="display: flex; align-items: center; gap: 14px;">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
         <button onclick="captureSnapshot()"
           style="display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.08); color: rgb(243, 244, 246); font-size: 12px; font-weight: 600; cursor: pointer;">
           <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"
@@ -2394,6 +2394,14 @@
             <circle cx="12" cy="13" r="3"></circle>
           </svg>
           Snapshot Layar
+        </button>
+        <button onclick="downloadCurrentSnapshot()"
+          style="display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 6px; border: 1px solid rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.14); color: #6ee7b7; font-size: 12px; font-weight: 600; cursor: pointer;">
+          Unduh JPG
+        </button>
+        <button onclick="sendFullAlertReportToTelegram()"
+          style="display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 6px; border: 1px solid rgba(59, 130, 246, 0.4); background: rgba(59, 130, 246, 0.18); color: #93c5fd; font-size: 12px; font-weight: 600; cursor: pointer;">
+          Kirim ke Telegram
         </button>
         <span style="font-size: 11px; color: rgb(100, 116, 139); font-family: monospace;">Tekan <strong
             style="color:#cbd5e1;">ESC</strong> untuk keluar</span>
@@ -3661,6 +3669,10 @@
         fsOverlay.classList.add('active');
         document.body.style.overflow = 'hidden';
         switchCamera(activeCam);
+        syncLiveYoloTelemetry();
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        }
       }
     }
 
@@ -3669,6 +3681,9 @@
       if (fsOverlay) {
         fsOverlay.classList.remove('active');
         document.body.style.overflow = '';
+        if (document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
       }
     }
 
@@ -3703,6 +3718,15 @@
         const osdTel = document.getElementById('camTelemetryOsd');
         const badge = document.getElementById('camOsdStreamBadge');
 
+        // Elemen Fullscreen Overlay
+        const fsFpsBadge = document.getElementById('fsHeaderFpsBadge');
+        const fsModelBadge = document.getElementById('fsOsdModelBadge');
+        const fsResBadge = document.getElementById('fsOsdResBadge');
+        const fsStatusDot = document.getElementById('fsOsdStatusDot');
+        const fsTotalCows = document.getElementById('fsBottomTotalCows');
+        const fsStanding = document.getElementById('fsBottomStanding');
+        const fsLying = document.getElementById('fsBottomLying');
+
         if (tel && tel.online) {
           if (valAvg) {
             valAvg.innerHTML = `${tel.active_count} <span style="font-size: 15px; font-weight: 500; color: rgb(110, 118, 129);">Objek Sapi (Live)</span>`;
@@ -3717,6 +3741,43 @@
             badge.style.color = '#34d399';
             badge.style.borderColor = 'rgba(52, 211, 153, 0.4)';
             badge.innerHTML = '● YOLO RTSP LIVE (1280x720)';
+          }
+
+          // Update Fullscreen Elements Live
+          if (fsFpsBadge) {
+            fsFpsBadge.innerHTML = `<span style="color: rgb(52, 211, 153);">● ${tel.fps || 25.0} FPS</span> • 1280x720 HD Live`;
+          }
+          if (fsStatusDot) fsStatusDot.style.background = '#22c55e';
+          if (fsModelBadge) {
+            fsModelBadge.innerText = `Model YOLOv11 BOVISION • ${tel.fps || 25.0} FPS Real-Time`;
+          }
+          if (fsResBadge) {
+            const tags = (tel.detections || []).map(d => d.tag_number).slice(0, 6).join(', ');
+            fsResBadge.innerText = `Stream: 1280 × 720 (16:9 HD) • ${tel.active_count} Objek (${tags || 'Standby'})`;
+          }
+          if (fsTotalCows) {
+            fsTotalCows.innerText = `${tel.active_count} Ekor Sapi Terdeteksi (Live)`;
+          }
+          if (fsStanding) {
+            fsStanding.innerText = `${tel.standing_pct}% (${tel.standing_count || 0} Ekor)`;
+          }
+          if (fsLying) {
+            fsLying.innerText = `${tel.lying_pct}% (${tel.lying_count || 0} Ekor)`;
+          }
+        } else if (window._latestRealtimeStats) {
+          const st = window._latestRealtimeStats;
+          if (fsFpsBadge) {
+            fsFpsBadge.innerHTML = `<span style="color: #f59e0b;">● STANDBY</span> • CSV Synced`;
+          }
+          if (fsStatusDot) fsStatusDot.style.background = '#f59e0b';
+          if (fsTotalCows) {
+            fsTotalCows.innerText = `${st.unique_cows_latest_day || 0} Ekor Teridentifikasi (CSV)`;
+          }
+          if (fsStanding) {
+            fsStanding.innerText = `${st.standing_pct || 0}% (${st.standing_count || 0} Log)`;
+          }
+          if (fsLying) {
+            fsLying.innerText = `${st.lying_pct || 0}% (${st.lying_count || 0} Log)`;
           }
         }
       } catch (e) {
@@ -4487,12 +4548,13 @@
 
       // Update jam OSD CCTV secara real-time setiap 1 detik
       function updateOsdClock() {
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const timeStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} WIB`;
         const clk = document.getElementById('camOsdClock');
-        if (clk) {
-          const now = new Date();
-          const pad = (n) => String(n).padStart(2, '0');
-          clk.innerText = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} WIB`;
-        }
+        if (clk) clk.innerText = timeStr;
+        const fsClk = document.getElementById('fsOsdClock');
+        if (fsClk) fsClk.innerText = timeStr;
       }
       updateOsdClock();
       setInterval(updateOsdClock, 1000);
