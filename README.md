@@ -76,7 +76,7 @@ git push -u origin fitur/kamera-streaming
 
 ## 👥 Tim Pengembang
 
-- **AbrAar** - AI / CV Engineer
+- **Abraar** - AI / CV Engineer
 - **Farhan Nur** - Backend & VPS
 - **Zikra** - Web Frontend
 - **Ghaniy** - Integrasi & Dokumentasi
